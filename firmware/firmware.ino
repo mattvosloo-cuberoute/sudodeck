@@ -99,6 +99,7 @@ struct CustomWidget {
   int interval;
   String cache;
   unsigned long last_fetch;
+  unsigned long last_ok;
 };
 CustomWidget cwidgets[MAX_WIDGETS];
 int cwidget_count = 0;
@@ -118,6 +119,8 @@ struct Automation {
 Automation automations[MAX_AUTOMATIONS];
 int automation_count = 0;
 bool time_synced = false;
+
+#include "weather.h"
 
 JsonDocument config;
 String serial_buf;
@@ -453,6 +456,8 @@ void apply_cfg() {
       cw.interval = w["interval"]|60;
       cw.cache = "";
       cw.last_fetch = 0;
+      cw.last_ok = 0;
+      if (wx_is_weather(cw.label) && cw.interval < WX_MIN_INTERVAL) cw.interval = WX_MIN_INTERVAL;
     }
   }
   load_automations();
@@ -793,12 +798,31 @@ void fetch_custom_widget(int idx) {
   http.setTimeout(10000);
   http.begin(w.url);
   int c = http.GET();
-  if (c > 0) w.cache = http.getString();
-  http.end();
   w.last_fetch = millis();
+  if (c == HTTP_CODE_OK) { w.cache = http.getString(); w.last_ok = w.last_fetch; }
+  http.end();
+}
+
+// Due when never loaded, when the interval has passed, or 30s after a failed attempt
+bool custom_widget_due(int idx) {
+  CustomWidget& w = cwidgets[idx];
+  unsigned long since = millis() - w.last_fetch;
+  if (w.last_fetch == 0) return true;
+  if (w.last_ok != w.last_fetch) return since > 30000UL;
+  return since > (unsigned long)max(w.interval, 10) * 1000UL;
+}
+
+void draw_weather(int idx) {
+  CustomWidget& w = cwidgets[idx];
+  char clk[6] = "";
+  struct tm tm;
+  if (time_synced && getLocalTime(&tm, 0)) strftime(clk, sizeof(clk), "%H:%M", &tm);
+  bool stale = w.last_ok && millis() - w.last_ok > 2UL * w.interval * 1000UL;
+  wx_draw(w.label, w.cache, clk, stale, idx, cwidget_count);
 }
 
 void draw_widget_custom() {
+  if (cwidget_count > 0 && wx_is_weather(cwidgets[cwidget_idx].label)) { draw_weather(cwidget_idx); return; }
   tft.fillScreen(c_bg);
   tft.setTextColor(c_acc, c_bg);
   tft.setTextSize(2);
@@ -918,7 +942,7 @@ void proc_serial(const String& l) {
   }
   else if (!strcmp(cmd,"get_info")) {
     JsonDocument r;
-    r["name"]="SudoDeck"; r["version"]="2.2.2";
+    r["name"]="SudoDeck"; r["version"]="2.2.2-weather";
     r["ble"]=ble_ready && ble.isConnected();
     r["free"]=SPIFFS.totalBytes()-SPIFFS.usedBytes();
     r["total"]=SPIFFS.totalBytes();
@@ -1327,8 +1351,10 @@ void enter_saver() {
   } else if (saver_mode == SAVER_CUSTOM) {
     cwidget_idx = 0;
     if (WiFi.isConnected()) {
-      for (int i = 0; i < cwidget_count; i++) fetch_custom_widget(i);
+      for (int i = 0; i < cwidget_count; i++) if (custom_widget_due(i)) fetch_custom_widget(i);
     }
+    draw_widget_custom();
+    saver_last_frame = millis();
   } else if (saver_mode == SAVER_STARS) {
     for (int i = 0; i < 40; i++) {
       saver_stars[i].x = random(SCR_W);
@@ -1412,8 +1438,16 @@ void draw_saver() {
   } else if (saver_mode == SAVER_CUSTOM) {
     if (now - saver_last_frame < 10000) return;
     saver_last_frame = now;
+    if (cwidget_count == 0) return;
+    int prev_idx = cwidget_idx;
     cwidget_idx = (cwidget_idx + 1) % cwidget_count;
-    if (WiFi.isConnected()) fetch_custom_widget(cwidget_idx);
+    bool fetched = false;
+    if (WiFi.isConnected() && custom_widget_due(cwidget_idx)) { fetch_custom_widget(cwidget_idx); fetched = true; }
+    // A lone weather screen only changes with new data or the clock, so skip needless repaints
+    static int last_min = -1;
+    int cur_min = (time(nullptr) / 60) % 60;
+    if (cwidget_idx == prev_idx && !fetched && cur_min == last_min && wx_is_weather(cwidgets[cwidget_idx].label)) return;
+    last_min = cur_min;
     draw_widget_custom();
   } else if (saver_mode == SAVER_MATRIX) {
     if (now - saver_last_frame < 60) return;
@@ -1637,16 +1671,23 @@ void loop() {
         draw_header();
       }
     }
-    if (wifi_connecting && (WiFi.status() == WL_CONNECT_FAILED || WiFi.status() == WL_NO_SSID_AVAIL || now - wifi_connect_start_ms > wifi_conn_timeout)) {
+    // status() still holds the previous attempt's result until the new scan finishes, so give it time
+    if (wifi_connecting && ((now - wifi_connect_start_ms > 8000 && (WiFi.status() == WL_CONNECT_FAILED || WiFi.status() == WL_NO_SSID_AVAIL)) || now - wifi_connect_start_ms > wifi_conn_timeout)) {
       wifi_connecting = false;
       wifi_retry_ms = now;
       wifi_last_status = WiFi.status();
       draw_header();
     }
-    if (wifi_connecting && WiFi.status() == WL_CONNECTED) {
-      wifi_connecting = false;
-      wifi_retry_ms = 0;
-      wifi_last_status = -1;
+    // The WiFi library also reconnects by itself, so follow the real state and not only our own attempts
+    static bool wifi_was_up = false;
+    bool wifi_up = WiFi.isConnected();
+    if (wifi_up != wifi_was_up) {
+      wifi_was_up = wifi_up;
+      if (wifi_up) {
+        wifi_connecting = false;
+        wifi_retry_ms = 0;
+        wifi_last_status = -1;
+      }
       draw_header();
     }
 
@@ -1689,7 +1730,9 @@ void loop() {
         if (pair_wait_start == 0) pair_wait_start = now;
         else if (now - pair_wait_start > 10000) {
           pair_wait_start = 0;
-          ble.disconnect();
+          // The public HijelHID library has no disconnect(), so drop the link through NimBLE
+          NimBLEServer* srv = NimBLEDevice::getServer();
+          if (srv) for (uint16_t h : srv->getPeerDevices()) srv->disconnect(h);
           delay(100);
           NimBLEDevice::startAdvertising();
         }
