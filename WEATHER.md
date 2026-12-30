@@ -21,7 +21,8 @@ https://api.open-meteo.com/v1/forecast?latitude=-26.2&longitude=28.05&current=te
 Set the screensaver mode to Custom Widgets, set sleep to 0 to keep it on, then click Write.
 
 - The label must start with `WEATHER`. The rest is the name shown on screen.
-- For another place, change `latitude` and `longitude`.
+- For another place, change `latitude` and `longitude`. Add one widget per place (up to 8 widgets) and the deck switches between them.
+- The clock shows the time at that place. It needs `timezone=auto` in the URL.
 - Weather is fetched every 10 minutes at most. "offline" appears if updates keep failing.
 
 ## Flash

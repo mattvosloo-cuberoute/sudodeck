@@ -14,6 +14,7 @@
 #define WX_MOON   0xE71C
 #define WX_CLOUD  0xCE79
 #define WX_DARK   0x7BEF
+#define WX_STORM  0x4A8B   // storm clouds, clearly darker than rain clouds on the real panel
 #define WX_RAIN   0x4D7F
 #define WX_SNOW   0xFFFF
 #define WX_BOLT   0xFFE0
@@ -145,7 +146,7 @@ static void wx_icon(TFT_eSPI& g, int size, WxKind k, bool day) {
       for (int i = 0; i < 3; i++) g.fillSmoothCircle((32+i*19)*s, (i == 1 ? 89 : 77)*s, max(2.0f, 5*s), WX_SNOW);
       break;
     case WX_K_STORM:
-      wx_cloud(g, s, -12, WX_DARK);
+      wx_cloud(g, s, -12, WX_STORM);
       g.fillTriangle(54*s, 56*s, 38*s, 80*s, 52*s, 80*s, WX_BOLT);
       g.fillTriangle(48*s, 74*s, 63*s, 74*s, 44*s, 98*s, WX_BOLT);
       break;
@@ -188,8 +189,20 @@ static void wx_message(const String& place, const char* msg) {
   wx_reset_font();
 }
 
-// clock: "13:12" or "". stale: data is old because updates are failing.
-static void wx_draw(const String& label, const String& json, const char* clock, bool stale, int idx, int count) {
+// Time at the forecast location, "" if the clock isn't set yet. Open-Meteo sends the
+// place's current UTC offset (daylight saving included) when the URL has timezone=auto.
+static String wx_clock(time_t utc, long offset) {
+  if (utc < 1600000000) return String("");
+  time_t local = utc + offset;
+  struct tm t;
+  gmtime_r(&local, &t);
+  char buf[6];
+  strftime(buf, sizeof(buf), "%H:%M", &t);
+  return String(buf);
+}
+
+// utc: current time, or 0 if unknown. stale: data is old because updates are failing.
+static void wx_draw(const String& label, const String& json, time_t utc, bool stale, int idx, int count) {
   String place = wx_place(label);
   if (json.length() == 0) { wx_message(place, "Waiting for weather..."); return; }
   JsonDocument doc;
@@ -208,7 +221,7 @@ static void wx_draw(const String& label, const String& json, const char* clock, 
   tft.drawString(place, 10, 5);
   tft.setTextDatum(TR_DATUM);
   if (stale) { tft.setTextColor(TFT_ORANGE, c_bg); tft.drawString("offline", 310, 5); }
-  else       { tft.setTextColor(c_txt, c_bg);      tft.drawString(clock, 310, 5); }
+  else       { tft.setTextColor(c_txt, c_bg);      tft.drawString(wx_clock(utc, doc["utc_offset_seconds"] | 0L), 310, 5); }
   if (count > 1) for (int i = 0; i < count; i++) tft.fillCircle(192 + i*8, 12, 2, i == idx ? c_acc : c_dim);
   tft.drawFastHLine(0, 24, 320, c_acc);
 

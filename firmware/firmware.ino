@@ -814,11 +814,8 @@ bool custom_widget_due(int idx) {
 
 void draw_weather(int idx) {
   CustomWidget& w = cwidgets[idx];
-  char clk[6] = "";
-  struct tm tm;
-  if (time_synced && getLocalTime(&tm, 0)) strftime(clk, sizeof(clk), "%H:%M", &tm);
   bool stale = w.last_ok && millis() - w.last_ok > 2UL * w.interval * 1000UL;
-  wx_draw(w.label, w.cache, clk, stale, idx, cwidget_count);
+  wx_draw(w.label, w.cache, time_synced ? time(nullptr) : 0, stale, idx, cwidget_count);
 }
 
 void draw_widget_custom() {
@@ -942,7 +939,7 @@ void proc_serial(const String& l) {
   }
   else if (!strcmp(cmd,"get_info")) {
     JsonDocument r;
-    r["name"]="SudoDeck"; r["version"]="2.2.2-weather";
+    r["name"]="SudoDeck"; r["version"]="2.2.2-weather.2";
     r["ble"]=ble_ready && ble.isConnected();
     r["free"]=SPIFFS.totalBytes()-SPIFFS.usedBytes();
     r["total"]=SPIFFS.totalBytes();
